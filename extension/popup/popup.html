@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <form id="search-form">
+    <input id="query" type="search" list="history" autocomplete="off"
+           placeholder="Requête notmuch (ex. from:alice date:1w..)" autofocus>
+    <datalist id="history"></datalist>
+    <button type="submit" class="primary">Rechercher</button>
+  </form>
+
+  <div class="row">
+    <button id="new-btn" type="button">notmuch new</button>
+    <span id="state" class="muted"></span>
+  </div>
+  <pre id="details" hidden></pre>
+
+  <div class="row links">
+    <a href="#" id="open-page">Page de recherche</a>
+    <a href="#" id="open-options">Options</a>
+  </div>
+
+  <script src="../common.js"></script>
+  <script src="../ui.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

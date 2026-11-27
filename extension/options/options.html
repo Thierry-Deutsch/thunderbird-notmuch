@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="../style.css">
+  <style>
+    body { padding: 0.5rem 1rem 1rem; }
+    fieldset { border: 1px solid var(--border); border-radius: 4px; margin: 0 0 1rem; }
+    label { display: block; margin: 0.45rem 0; }
+    input[type=number] { width: 5rem; }
+  </style>
+</head>
+<body>
+  <form id="form">
+    <fieldset>
+      <legend>Indexation (notmuch new)</legend>
+      <label><input type="checkbox" id="autoNew">
+        Lancer <code>notmuch new</code> après l'arrivée de nouveau courrier</label>
+      <label>Délai avant lancement :
+        <input type="number" id="autoNewDelay" min="0" max="3600"> secondes</label>
+      <label>Lancer aussi toutes les
+        <input type="number" id="periodicMinutes" min="0" max="1440"> minutes (0 = jamais)</label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Recherche</legend>
+      <label>Résultats par page :
+        <input type="number" id="pageSize" min="10" max="1000"></label>
+      <label>Ordre :
+        <select id="sort">
+          <option value="newest-first">Plus récents d'abord</option>
+          <option value="oldest-first">Plus anciens d'abord</option>
+        </select></label>
+      <label>Ouvrir les messages :
+        <select id="openLocation">
+          <option value="tab">dans un onglet</option>
+          <option value="window">dans une fenêtre</option>
+          <option value="default">selon la préférence de Thunderbird</option>
+        </select></label>
+      <button type="button" id="clear-history">Effacer l'historique des requêtes</button>
+    </fieldset>
+
+    <fieldset>
+      <legend>Hôte natif</legend>
+      <button type="button" id="ping">Tester la connexion</button>
+      <pre id="ping-result" hidden></pre>
+    </fieldset>
+  </form>
+
+  <script src="../common.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>

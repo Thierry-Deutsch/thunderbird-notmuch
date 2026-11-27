@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <title>Recherche notmuch</title>
+  <link rel="icon" href="../icons/notmuch.svg">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="search.css">
+</head>
+<body>
+  <header>
+    <form id="search-form">
+      <input id="query" type="search" list="history" autocomplete="off"
+             placeholder="Requête notmuch — ex. from:alice and subject:rapport date:2024.." autofocus>
+      <datalist id="history"></datalist>
+      <select id="sort" title="Ordre">
+        <option value="newest-first">Plus récents d'abord</option>
+        <option value="oldest-first">Plus anciens d'abord</option>
+      </select>
+      <button type="submit" class="primary">Rechercher</button>
+    </form>
+    <div class="toolbar">
+      <span id="summary" class="muted"></span>
+      <span class="spacer"></span>
+      <span id="state" class="muted"></span>
+      <button id="new-btn" type="button">notmuch new</button>
+      <a href="https://notmuchmail.org/doc/latest/man7/notmuch-search-terms.html"
+         target="_blank" rel="noopener">Syntaxe</a>
+    </div>
+    <pre id="details" hidden></pre>
+  </header>
+
+  <main>
+    <p id="error" class="error" hidden></p>
+    <table id="results" hidden>
+      <thead>
+        <tr>
+          <th class="c-flag"></th>
+          <th class="c-subject">Sujet</th>
+          <th class="c-author">Expéditeur</th>
+          <th class="c-date">Date</th>
+          <th class="c-folder">Dossier</th>
+          <th class="c-actions"></th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    </table>
+    <p id="empty" class="muted" hidden>Aucun message ne correspond.</p>
+    <div id="more-wrap" hidden><button id="more" type="button">Résultats suivants</button></div>
+  </main>
+
+  <script src="../common.js"></script>
+  <script src="../ui.js"></script>
+  <script src="search.js"></script>
+</body>
+</html>

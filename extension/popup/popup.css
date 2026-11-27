@@ -1,0 +1,26 @@
+body {
+  width: 26rem;
+  padding: 0.75rem;
+  margin: 0;
+}
+#search-form {
+  display: flex;
+  gap: 0.4rem;
+}
+#query {
+  flex: 1;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.6rem;
+}
+.links {
+  justify-content: space-between;
+  font-size: 0.9em;
+}
+#details {
+  max-height: 10rem;
+  overflow: auto;
+}
