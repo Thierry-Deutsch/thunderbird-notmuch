@@ -6,7 +6,8 @@ pour indexer et chercher dans les dossiers Maildir de Thunderbird :
 - un bouton **notmuch new** dans la barre d'outils (popup), relancé aussi
   automatiquement à l'arrivée du courrier ou à intervalle régulier ;
 - une **page de recherche** acceptant toute la syntaxe notmuch
-  (`from:alice and date:1w..`, `thread:{id:"…"}`, `folder:Archives`, …) ;
+  (`from:alice and date:1w..`, `thread:{id:"…"}`, `folder:Archives`, …),
+  qui affiche les **commandes notmuch envoyées** et les tags de chaque message ;
 - pour chaque résultat : ouverture du message, **affichage dans son dossier**,
   ou recherche de **tout le fil** ;
 - dans le menu contextuel de la liste des messages : *notmuch : rechercher le fil*
@@ -29,10 +30,19 @@ Thunderbird ──(native messaging, JSON)──> host/notmuch_host.py ──> n
 
 Une extension ne peut pas lancer de programme elle-même. Elle passe donc par
 un *hôte natif* : un petit script Python déclaré à Thunderbird par un
-manifeste JSON. notmuch renvoie des Message-ID ; l'extension retrouve les
-messages correspondants dans Thunderbird et les affiche avec leur dossier.
-Un message que notmuch connaît mais que Thunderbird ne trouve pas apparaît
-comme « Absent de Thunderbird ».
+manifeste JSON.
+
+La liste des résultats est construite uniquement avec les données de notmuch
+(`notmuch search` puis `notmuch show --body=false`) : elle s'affiche tout de
+suite, quelle que soit la taille de la boîte. Le message n'est cherché dans
+Thunderbird qu'au clic, et **seulement dans le dossier déduit du chemin du
+fichier** (`ImapMail/serveur/INBOX.sbd/Projets` → dossier `/INBOX/Projets`).
+
+> Ne jamais appeler `messages.query({ headerMessageId })` sans dossier :
+> Thunderbird parcourt alors un à un tous les messages de tous les dossiers,
+> ce qui peut prendre des heures et le faire planter. Si le dossier ne peut
+> pas être déduit, la page propose un bouton « Chercher dans tous les
+> dossiers », lancé seulement à la demande.
 
 ## Prérequis
 

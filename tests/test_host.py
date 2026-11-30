@@ -95,31 +95,61 @@ class HostTest(unittest.TestCase):
         self.assertIn("3 new messages", r["result"]["output"])
         self.assertNotIn("Note: Ignoring non-mail file", r["result"]["warnings"])
 
+    def ids(self, r):
+        self.assertTrue(r["ok"], r)
+        return [m["id"] for m in r["result"]["messages"]]
+
     def test_search_order_paging_and_count(self):
         self.index()
         r = self.call({"cmd": "search", "query": "rapport"})
-        self.assertTrue(r["ok"], r)
-        self.assertEqual(r["result"]["ids"], ["a2@test", "a1@test"])
+        self.assertEqual(self.ids(r), ["a2@test", "a1@test"])
         self.assertEqual(r["result"]["total"], 2)
 
         r = self.call({"cmd": "search", "query": "rapport", "sort": "oldest-first",
                        "limit": 1, "offset": 1})
-        self.assertEqual(r["result"]["ids"], ["a2@test"])
+        self.assertEqual(self.ids(r), ["a2@test"])
+
+    def test_search_returns_headers_folders_and_commands(self):
+        # Un même message rangé dans deux dossiers, dont un sous-dossier
+        write_mail(self.mail, "INBOX.sbd/Projets/cur/dup",
+                   *MESSAGES["Archives/cur/a3"])
+        self.index()
+        r = self.call({"cmd": "search", "query": "from:carol"})
+        self.assertTrue(r["ok"], r)
+        (m,) = r["result"]["messages"]
+        self.assertEqual(m["id"], "a3@test")
+        self.assertEqual(m["subject"], "Repas")
+        self.assertEqual(m["from"], "carol@example.org")
+        self.assertEqual(m["date"], 1704276000 * 1000)
+        self.assertIn("inbox", m["tags"])
+        self.assertEqual(sorted(m["folders"]), ["Archives", "INBOX.sbd/Projets"])
+        self.assertEqual(r["result"]["commands"], [
+            f"NOTMUCH_CONFIG={self.nm_config} notmuch search --format=json "
+            "--output=messages --sort=newest-first --limit=100 --offset=0 -- from:carol",
+            f"NOTMUCH_CONFIG={self.nm_config} notmuch count -- from:carol",
+        ])
+
+    def test_commands_are_shell_quoted(self):
+        self.index()
+        r = self.call({"cmd": "search", "query": "subject:\"rapport trimestriel\"",
+                       "count": False})
+        self.assertEqual(self.ids(r), ["a2@test", "a1@test"])
+        (cmd,) = r["result"]["commands"]
+        self.assertTrue(cmd.endswith("-- 'subject:\"rapport trimestriel\"'"), cmd)
 
     def test_thread_and_folder_queries(self):
         self.index()
         r = self.call({"cmd": "search", "query": 'thread:{id:"a2@test"}'})
-        self.assertEqual(sorted(r["result"]["ids"]), ["a1@test", "a2@test"])
+        self.assertEqual(sorted(self.ids(r)), ["a1@test", "a2@test"])
         r = self.call({"cmd": "search", "query": "folder:Archives"})
-        self.assertEqual(r["result"]["ids"], ["a3@test"])
+        self.assertEqual(self.ids(r), ["a3@test"])
         r = self.call({"cmd": "search", "query": 'from:"carol@example.org"'})
-        self.assertEqual(r["result"]["ids"], ["a3@test"])
+        self.assertEqual(self.ids(r), ["a3@test"])
 
     def test_query_is_never_an_option(self):
         self.index()
         r = self.call({"cmd": "search", "query": "--output=files"})
-        self.assertTrue(r["ok"], r)
-        self.assertEqual(r["result"]["ids"], [])
+        self.assertEqual(self.ids(r), [])
 
     def test_errors(self):
         self.index()

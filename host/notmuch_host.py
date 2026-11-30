@@ -10,8 +10,9 @@ Commandes prises en charge (champ « cmd ») :
 
   ping    -> version de notmuch et chemin de la base
   new     -> lance « notmuch new »
-  search  -> « notmuch search --output=messages » : renvoie les Message-ID
-             (paramètres : query, limit, offset, sort)
+  search  -> « notmuch search --output=messages » puis « notmuch show » :
+             renvoie en-têtes, tags et dossiers des messages, et les
+             commandes exécutées (paramètres : query, limit, offset, sort)
 
 Configuration facultative : ~/.config/thunderbird-notmuch/config.json
 (ou le fichier désigné par $THUNDERBIRD_NOTMUCH_HOST_CONFIG) :
@@ -28,12 +29,13 @@ l'interprète comme le protocole. Les journaux vont sur stderr.
 
 import json
 import os
+import shlex
 import shutil
 import struct
 import subprocess
 import sys
 
-MAX_LIMIT = 1000
+MAX_LIMIT = 500           # la réponse doit rester sous 1 Mo
 SEARCH_TIMEOUT = 120          # secondes
 NEW_TIMEOUT = 6 * 3600        # un premier « notmuch new » peut être long
 OUTPUT_TAIL = 8000            # caractères de sortie renvoyés pour « new »
@@ -174,6 +176,50 @@ def _int(value, default, lo, hi):
     return max(lo, min(hi, value))
 
 
+def shell_line(cfg, args):
+    """Commande lisible, telle qu'on la taperait dans un terminal."""
+    env = " ".join(f"{k}={shlex.quote(os.path.expanduser(str(v)))}"
+                   for k, v in (cfg.get("env") or {}).items())
+    line = shlex.join(["notmuch"] + args)
+    return f"{env} {line}" if env else line
+
+
+def mail_dirs(filenames, database):
+    """Répertoires Maildir (sans cur/new/tmp), relatifs à la base."""
+    dirs = []
+    for f in filenames:
+        d = os.path.dirname(f)
+        if os.path.basename(d) in ("cur", "new", "tmp"):
+            d = os.path.dirname(d)
+        if database:
+            try:
+                rel = os.path.relpath(d, database)
+                if not rel.startswith(".."):
+                    d = "" if rel == "." else rel
+            except ValueError:
+                pass
+        d = d.replace(os.sep, "/")
+        if d not in dirs:
+            dirs.append(d)
+    return dirs
+
+
+def walk_show(node, found):
+    """Parcourt la sortie JSON de « notmuch show » (fils imbriqués)."""
+    if isinstance(node, dict):
+        if "id" in node and "headers" in node:
+            found[node["id"]] = node
+        return
+    if isinstance(node, list):
+        for child in node:
+            walk_show(child, found)
+
+
+def clip(text, n=300):
+    text = text or ""
+    return text if len(text) <= n else text[:n] + "…"
+
+
 def cmd_search(cfg, req):
     query = str(req.get("query") or "").strip()
     if not query:
@@ -181,12 +227,14 @@ def cmd_search(cfg, req):
     limit = _int(req.get("limit"), 100, 1, MAX_LIMIT)
     offset = _int(req.get("offset"), 0, 0, 10**9)
     sort = req.get("sort") if req.get("sort") in SORTS else "newest-first"
+    commands = []
 
-    # « -- » : la requête n'est jamais interprétée comme une option.
-    rc, out, err = run(cfg, ["search", "--format=json", "--output=messages",
-                             f"--sort={sort}", f"--limit={limit}",
-                             f"--offset={offset}", "--", query],
-                       SEARCH_TIMEOUT)
+    # 1. Les Message-ID de la page demandée, dans l'ordre de notmuch.
+    #    « -- » : la requête n'est jamais interprétée comme une option.
+    args = ["search", "--format=json", "--output=messages", f"--sort={sort}",
+            f"--limit={limit}", f"--offset={offset}", "--", query]
+    commands.append(shell_line(cfg, args))
+    rc, out, err = run(cfg, args, SEARCH_TIMEOUT)
     if rc != 0:
         raise HostError(err.strip() or f"notmuch search : code {rc}")
     try:
@@ -194,15 +242,53 @@ def cmd_search(cfg, req):
     except ValueError:
         raise HostError("Sortie JSON de notmuch illisible")
 
+    # 2. Le nombre total de résultats (première page seulement).
     total = None
     if req.get("count", True):
-        rc, out, err = run(cfg, ["count", "--", query], SEARCH_TIMEOUT)
+        args = ["count", "--", query]
+        commands.append(shell_line(cfg, args))
+        rc, out, err = run(cfg, args, SEARCH_TIMEOUT)
         if rc == 0:
             try:
                 total = int(out.strip())
             except ValueError:
                 total = None
-    return {"ids": ids, "total": total, "offset": offset, "limit": limit}
+
+    # 3. En-têtes, tags et fichiers de ces messages : l'extension peut
+    #    afficher les résultats sans interroger Thunderbird.
+    rc, db, _ = run(cfg, ["config", "get", "database.path"], 30)
+    database = os.path.realpath(os.path.expanduser(db.strip())) if rc == 0 and db.strip() else None
+    details = {}
+    if ids:
+        id_query = " or ".join("id:" + '"' + i.replace('"', '""') + '"' for i in ids)
+        args = ["show", "--format=json", "--body=false", "--entire-thread=false",
+                "--exclude=false", "--", id_query]
+        rc, out, err = run(cfg, args, SEARCH_TIMEOUT)
+        if rc != 0:
+            raise HostError(err.strip() or f"notmuch show : code {rc}")
+        try:
+            walk_show(json.loads(out or "[]"), details)
+        except ValueError:
+            raise HostError("Sortie JSON de notmuch show illisible")
+
+    messages = []
+    for i in ids:
+        d = details.get(i) or {}
+        h = d.get("headers") or {}
+        files = d.get("filename") or []
+        if isinstance(files, str):
+            files = [files]
+        messages.append({
+            "id": i,
+            "subject": clip(h.get("Subject")),
+            "from": clip(h.get("From")),
+            "to": clip(h.get("To")),
+            "date": (d["timestamp"] * 1000) if isinstance(d.get("timestamp"), int) else None,
+            "tags": d.get("tags") or [],
+            "folders": mail_dirs([os.path.realpath(f) for f in files], database),
+        })
+    return {"messages": messages, "total": total, "offset": offset,
+            "limit": limit, "commands": commands}
 
 
 COMMANDS = {"ping": cmd_ping, "new": cmd_new, "search": cmd_search}

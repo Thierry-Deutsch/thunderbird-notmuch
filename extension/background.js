@@ -9,7 +9,6 @@
 "use strict";
 
 const SEARCH_PAGE = browser.runtime.getURL("search/search.html");
-const RESOLVE_CONCURRENCY = 8;
 
 /* ------------------------------------------------------------------ */
 /* Hôte natif                                                          */
@@ -121,29 +120,103 @@ browser.storage.onChanged.addListener((changes, area) => {
 });
 
 /* ------------------------------------------------------------------ */
-/* Recherche                                                           */
+/* Correspondance entre fichiers notmuch et dossiers Thunderbird       */
 /* ------------------------------------------------------------------ */
+/*
+ * IMPORTANT : on n'appelle jamais messages.query({ headerMessageId }) sans
+ * préciser de dossier. Thunderbird parcourt alors un par un tous les
+ * messages de tous les dossiers de tous les comptes : sur une grosse boîte,
+ * cela prend des heures et finit par faire planter Thunderbird.
+ *
+ * notmuch donne le chemin du fichier, par exemple
+ *   ImapMail/imap.exemple.fr/INBOX.sbd/Projets/cur/1234
+ * ce qui correspond au dossier Thunderbird de chemin « /INBOX/Projets ».
+ * On ne cherche le message que dans ce dossier, et seulement quand
+ * l'utilisateur clique dessus.
+ */
 
 const accountNames = new Map();
-async function accountName(accountId) {
-  if (!accountId) return "";
-  if (!accountNames.has(accountId)) {
-    try {
-      const acc = await browser.accounts.get(accountId, false);
-      accountNames.set(accountId, acc ? acc.name : accountId);
-    } catch (e) {
-      accountNames.set(accountId, accountId);
-    }
-  }
-  return accountNames.get(accountId);
-}
-browser.accounts.onCreated?.addListener(() => accountNames.clear());
-browser.accounts.onUpdated?.addListener(() => accountNames.clear());
+let folderIndex = null;            // Promise<{ byPath, byName }>
+const accountRoots = new Map();    // préfixe disque -> accountId (appris)
+const resolved = new Map();        // headerMessageId -> [id Thunderbird]
 
-/* Tous les messages Thunderbird portant ce Message-ID (un même message
- * peut exister dans plusieurs dossiers). */
-async function findByMessageId(headerMessageId) {
-  let page = await browser.messages.query({ headerMessageId });
+function invalidateFolders() {
+  folderIndex = null;
+  accountNames.clear();
+}
+for (const ev of ["onCreated", "onDeleted", "onRenamed", "onMoved", "onCopied"]) {
+  browser.folders[ev]?.addListener(invalidateFolders);
+}
+browser.accounts.onCreated?.addListener(invalidateFolders);
+browser.accounts.onUpdated?.addListener(invalidateFolders);
+browser.accounts.onDeleted?.addListener(invalidateFolders);
+
+const norm = s => String(s || "").toLowerCase();
+
+function pushTo(map, key, value) {
+  if (!map.has(key)) map.set(key, []);
+  map.get(key).push(value);
+}
+
+function getFolderIndex() {
+  if (!folderIndex) {
+    folderIndex = (async () => {
+      const accounts = await browser.accounts.list(false);
+      for (const a of accounts) accountNames.set(a.id, a.name);
+      const folders = await browser.folders.query({});
+      const byPath = new Map(), byName = new Map();
+      for (const f of folders) {
+        if (f.isRoot || f.isVirtual || f.isUnified || f.isTag) continue;
+        const entry = { id: f.id, accountId: f.accountId, path: f.path, name: f.name };
+        pushTo(byPath, norm(f.path), entry);
+        pushTo(byName, norm(f.name), entry);
+      }
+      return { byPath, byName };
+    })().catch(e => { folderIndex = null; throw e; });
+  }
+  return folderIndex;
+}
+
+/* Dossiers Thunderbird pouvant correspondre à un répertoire Maildir
+ * (relatif à la base notmuch). On retient la plus longue fin de chemin
+ * connue de Thunderbird ; le début est la racine du compte. */
+function candidatesForDir(index, dir) {
+  const parts = String(dir).split("/").filter(Boolean);
+  for (let k = 0; k < parts.length; k++) {
+    const tbPath = "/" + parts.slice(k).map(p => p.replace(/\.sbd$/i, "")).join("/");
+    let found = index.byPath.get(norm(tbPath));
+    if (!found) continue;
+    const root = parts.slice(0, k).join("/");
+    const accountId = accountRoots.get(root);
+    if (accountId) {
+      const same = found.filter(f => f.accountId === accountId);
+      if (same.length) found = same;
+    }
+    return { root, folders: found };
+  }
+  return { root: null, folders: [] };
+}
+
+function folderLabel(f) {
+  const acc = accountNames.get(f.accountId) || f.accountId || "";
+  const path = String(f.path || f.name || "").replace(/^\//, "");
+  return acc ? `${acc} › ${path}` : path;
+}
+
+/* Libellés de dossiers pour l'affichage des résultats (sans requête). */
+async function labelDirs(dirs) {
+  let index = null;
+  try { index = await getFolderIndex(); } catch (e) { /* affichage brut */ }
+  return dirs.map(dir => {
+    const c = index ? candidatesForDir(index, dir) : { folders: [] };
+    return c.folders.length === 1 ? folderLabel(c.folders[0]) : dir;
+  });
+}
+
+async function queryFolders(folderIds, headerMessageId) {
+  let page = await browser.messages.query({
+    folderId: folderIds, headerMessageId, autoPaginationTimeout: 0,
+  });
   const found = [...page.messages];
   while (page.id) {
     page = await browser.messages.continueList(page.id);
@@ -152,44 +225,79 @@ async function findByMessageId(headerMessageId) {
   return found;
 }
 
-async function describe(msg) {
-  const folder = msg.folder || {};
-  return {
-    id: msg.id,
-    headerMessageId: msg.headerMessageId,
-    subject: msg.subject,
-    author: msg.author,
-    recipients: msg.recipients,
-    date: msg.date instanceof Date ? msg.date.getTime() : msg.date,
-    read: msg.read,
-    flagged: msg.flagged,
-    tags: msg.tags,
-    folderId: folder.id,
-    folderName: folder.name,
-    folderPath: folder.path,
-    account: await accountName(folder.accountId),
-  };
-}
+/* Retrouve le message dans Thunderbird.
+ * dirs : répertoires Maildir donnés par notmuch.
+ * everywhere : dernier recours, parcourt tous les dossiers (lent). */
+async function resolveMessage(headerMessageId, dirs = [], everywhere = false) {
+  const cached = resolved.get(headerMessageId);
+  if (cached) {
+    const still = [];
+    for (const id of cached) {
+      const m = await browser.messages.get(id).catch(() => null);
+      if (m && m.headerMessageId === headerMessageId) still.push(m);
+    }
+    if (still.length) return still;
+    resolved.delete(headerMessageId);
+  }
 
-/* Résout une liste de Message-ID en conservant l'ordre de notmuch. */
-async function resolveIds(ids) {
-  const out = new Array(ids.length);
-  let next = 0;
-  async function worker() {
-    while (next < ids.length) {
-      const i = next++;
-      const headerMessageId = ids[i];
-      try {
-        const msgs = await findByMessageId(headerMessageId);
-        out[i] = { headerMessageId, messages: await Promise.all(msgs.map(describe)) };
-      } catch (e) {
-        out[i] = { headerMessageId, messages: [], error: e.message };
+  const index = await getFolderIndex();
+  const tried = new Set();
+  let found = [];
+
+  for (const dir of dirs) {
+    const { root, folders } = candidatesForDir(index, dir);
+    const ids = folders.map(f => f.id).filter(id => !tried.has(id));
+    if (!ids.length) continue;
+    ids.forEach(id => tried.add(id));
+    const hits = await queryFolders(ids, headerMessageId);
+    for (const m of hits) {
+      if (root !== null && m.folder) accountRoots.set(root, m.folder.accountId);
+    }
+    found.push(...hits);
+  }
+
+  // Nom de dossier modifié sur disque (caractères spéciaux…) : on essaie
+  // les dossiers portant le même nom.
+  if (!found.length) {
+    const ids = [];
+    for (const dir of dirs) {
+      const leaf = String(dir).split("/").filter(Boolean).pop() || "";
+      for (const f of index.byName.get(norm(leaf.replace(/\.sbd$/i, ""))) || []) {
+        if (!tried.has(f.id)) { tried.add(f.id); ids.push(f.id); }
       }
     }
+    if (ids.length) found = await queryFolders(ids, headerMessageId);
   }
-  await Promise.all(Array.from({ length: RESOLVE_CONCURRENCY }, worker));
-  return out;
+
+  if (!found.length && everywhere) {
+    let page = await browser.messages.query({ headerMessageId });
+    found = [...page.messages];
+    while (page.id) {
+      page = await browser.messages.continueList(page.id);
+      found.push(...page.messages);
+    }
+  }
+
+  if (found.length) resolved.set(headerMessageId, found.map(m => m.id));
+  return found;
 }
+
+async function resolveOne(msg) {
+  const found = await resolveMessage(String(msg.headerMessageId || ""),
+                                     msg.folders || [], !!msg.everywhere);
+  if (!found.length) {
+    const err = new Error(msg.everywhere
+      ? "Ce message n'existe dans aucun dossier de Thunderbird."
+      : "Message introuvable dans le dossier attendu de Thunderbird.");
+    err.notFound = true;
+    throw err;
+  }
+  return found[0].id;
+}
+
+/* ------------------------------------------------------------------ */
+/* Recherche                                                           */
+/* ------------------------------------------------------------------ */
 
 async function search(query, offset = 0) {
   const s = await getSettings();
@@ -197,8 +305,11 @@ async function search(query, offset = 0) {
     cmd: "search", query, offset, limit: s.pageSize, sort: s.sort,
     count: offset === 0,
   });
-  const results = await resolveIds(res.ids);
-  return { query, total: res.total, offset: res.offset, limit: res.limit, results };
+  const messages = await Promise.all(res.messages.map(async m => ({
+    ...m, folderLabels: await labelDirs(m.folders || []),
+  })));
+  return { query, total: res.total, offset: res.offset, limit: res.limit,
+           commands: res.commands || [], messages };
 }
 
 async function rememberQuery(query) {
@@ -265,12 +376,20 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     case "search":       return search(String(msg.query || ""), Number(msg.offset) || 0);
     case "remember":     return rememberQuery(String(msg.query || ""));
     case "open-search":  return openSearchPage(msg.query ? String(msg.query) : "");
-    case "open-message": return openMessage(msg.messageId);
-    case "show-in-folder": return showInFolder(msg.messageId);
+    case "open-message":
+      return resolveOne(msg).then(openMessage).then(() => true, notFoundAware);
+    case "show-in-folder":
+      return resolveOne(msg).then(showInFolder).then(() => true, notFoundAware);
     case "ping":         return callHost({ cmd: "ping" });
     default:             return undefined;
   }
 });
+
+/* Le message « introuvable » doit arriver tel quel dans la page. */
+function notFoundAware(err) {
+  if (err && err.notFound) return { notFound: true, error: err.message };
+  throw err;
+}
 
 browser.commands.onCommand.addListener(name => {
   if (name === "open-search") openSearchPage("");

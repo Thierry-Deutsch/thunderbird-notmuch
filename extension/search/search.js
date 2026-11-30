@@ -27,48 +27,90 @@ function actionButton(label, title, onClick) {
   return b;
 }
 
-function folderLabel(m) {
-  const path = m.folderPath || m.folderName || "";
-  return m.account ? `${m.account} › ${path.replace(/^\//, "")}` : path;
+/* notmuch marque « unread » à l'indexation ; ce tag ne suit pas l'état
+ * de lecture dans Thunderbird, on ne le met donc pas en valeur. */
+function subjectCell(m) {
+  const td = cell("c-subject", m.subject || "(sans sujet)");
+  for (const t of m.tags || []) {
+    const span = document.createElement("span");
+    span.className = "tag";
+    span.textContent = t;
+    td.append(span);
+  }
+  td.title = (m.subject || "") + (m.tags && m.tags.length ? "\nTags : " + m.tags.join(", ") : "");
+  return td;
+}
+
+/* Ligne d'avertissement placée sous un résultat. */
+function notice(tr, text, retry) {
+  let next = tr.nextElementSibling;
+  if (next && next.classList.contains("notice")) next.remove();
+  const row = document.createElement("tr");
+  row.className = "notice";
+  const td = document.createElement("td");
+  td.colSpan = 5;
+  td.textContent = text;
+  if (retry) {
+    td.append(actionButton("Chercher dans tous les dossiers",
+      "Parcourt tous les dossiers de Thunderbird : peut être long sur une grosse boîte",
+      () => { row.remove(); retry(); }));
+  }
+  row.append(td);
+  tr.after(row);
+}
+
+/* Demande au script d'arrière-plan de retrouver le message dans
+ * Thunderbird puis de l'ouvrir ou de l'afficher dans son dossier. */
+async function act(tr, m, type, everywhere = false) {
+  if (tr.classList.contains("busy")) return;
+  tr.classList.add("busy");
+  try {
+    const r = await sendBg({ type, headerMessageId: m.id, folders: m.folders, everywhere });
+    if (r && r.notFound) {
+      notice(tr, r.error + (m.folders.length ? " (notmuch : " + m.folders.join(", ") + ")" : ""),
+             everywhere ? null : () => act(tr, m, type, true));
+    } else {
+      const next = tr.nextElementSibling;
+      if (next && next.classList.contains("notice")) next.remove();
+    }
+  } catch (err) {
+    notice(tr, err.message || String(err));
+  } finally {
+    tr.classList.remove("busy");
+  }
 }
 
 function rowForMessage(m) {
   const tr = document.createElement("tr");
-  if (m.read === false) tr.classList.add("unread");
+  const labels = m.folderLabels && m.folderLabels.length ? m.folderLabels : m.folders || [];
   tr.append(
-    cell("c-flag", m.flagged ? "★" : ""),
-    cell("c-subject", m.subject || "(sans sujet)"),
-    cell("c-author", m.author),
+    subjectCell(m),
+    cell("c-author", m.from),
     cell("c-date", formatDate(m.date)),
-    cell("c-folder", folderLabel(m)),
+    cell("c-folder", labels.join(" ; ")),
   );
   const actions = document.createElement("td");
   actions.className = "c-actions";
   actions.append(
     actionButton("Dossier", "Afficher dans son dossier",
-                 () => sendBg({ type: "show-in-folder", messageId: m.id }).catch(showError)),
+                 () => act(tr, m, "show-in-folder")),
     actionButton("Fil", "Rechercher tout le fil avec notmuch",
-                 () => startSearch(threadQuery(m.headerMessageId))),
+                 () => startSearch(threadQuery(m.id))),
   );
   tr.append(actions);
-  tr.addEventListener("click", () =>
-    sendBg({ type: "open-message", messageId: m.id }).catch(showError));
-  return tr;
-}
-
-function rowForMissing(r) {
-  const tr = document.createElement("tr");
-  tr.className = "missing";
-  const td = cell("c-subject", "Absent de Thunderbird : <" + r.headerMessageId + ">",
-                  r.error || "notmuch connaît ce message, mais Thunderbird ne le trouve dans aucun dossier");
-  td.colSpan = 6;
-  tr.append(td);
+  tr.addEventListener("click", () => act(tr, m, "open-message"));
   return tr;
 }
 
 function showError(err) {
   $("error").textContent = err && err.message ? err.message : String(err);
   $("error").hidden = false;
+}
+
+function showCommands(commands) {
+  const pre = $("commands");
+  pre.textContent = (commands || []).map(c => "$ " + c).join("\n");
+  pre.hidden = !pre.textContent;
 }
 
 function updateSummary() {
@@ -79,7 +121,7 @@ function updateSummary() {
   }
   $("summary").textContent = total == null
     ? `${shown} message(s) affiché(s)`
-    : `${total} message(s) trouvé(s) par notmuch — ${shown} affiché(s)`;
+    : `${total} message(s) trouvé(s) — ${shown} affiché(s)`;
   $("more-wrap").hidden = !(total != null && current.nextOffset < total);
 }
 
@@ -90,15 +132,10 @@ async function loadPage(offset) {
     const res = await sendBg({ type: "search", query: current.query, offset });
     if (token !== current.token) return;        // une autre recherche a démarré
     if (offset === 0) current.total = res.total;
-    for (const r of res.results) {
-      if (r.messages.length === 0) {
-        tbody.append(rowForMissing(r));
-      } else {
-        for (const m of r.messages) tbody.append(rowForMessage(m));
-      }
-    }
-    current.shown += res.results.length;
-    current.nextOffset = offset + res.results.length;
+    showCommands(res.commands);
+    for (const m of res.messages) tbody.append(rowForMessage(m));
+    current.shown += res.messages.length;
+    current.nextOffset = offset + res.messages.length;
     $("results").hidden = current.shown === 0;
     $("empty").hidden = current.shown !== 0;
     updateSummary();
@@ -124,6 +161,7 @@ async function startSearch(query) {
   $("empty").hidden = true;
   $("results").hidden = true;
   $("more-wrap").hidden = true;
+  $("commands").hidden = true;
   if (!query) {
     updateSummary();
     return;

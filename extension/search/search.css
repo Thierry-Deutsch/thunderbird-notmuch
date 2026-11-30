@@ -50,8 +50,30 @@ td {
 tbody tr { cursor: pointer; }
 tbody tr:hover { background: var(--row-hover); }
 tbody tr.unread .c-subject { font-weight: 700; }
-tbody tr.missing { cursor: default; color: var(--muted); font-style: italic; }
-.c-flag { width: 1.5rem; text-align: center; color: #e0a800; }
+tbody tr.busy { cursor: progress; opacity: 0.6; }
+tr.notice td {
+  white-space: normal;
+  color: var(--error);
+  font-size: 0.9em;
+  cursor: default;
+}
+tr.notice button { margin-left: 0.6rem; }
+.tag {
+  display: inline-block;
+  font-size: 0.8em;
+  font-weight: normal;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0 0.3rem;
+  margin-left: 0.3rem;
+}
+#commands {
+  font-family: monospace;
+  color: var(--muted);
+  overflow-x: auto;
+  white-space: pre;
+}
 .c-subject { width: auto; }
 .c-author { width: 22%; }
 .c-date { width: 9rem; }

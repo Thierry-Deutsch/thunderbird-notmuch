@@ -26,8 +26,9 @@ function event() {
 }
 
 /* Construit un faux « browser » et charge common.js + background.js. */
-function load({ messages = [], host }) {
+function load({ messages = [], folders = FOLDERS, host }) {
   const calls = [];
+  const lists = new Map();
   const store = {};
   const tabs = [];
   const browser = {
@@ -51,24 +52,36 @@ function load({ messages = [], host }) {
     messages: {
       onNewMailReceived: event(),
       // Pagination simulée : un message par page.
-      query: async ({ headerMessageId }) => {
-        const found = messages.filter(m => m.headerMessageId === headerMessageId);
+      query: async q => {
+        calls.push(["query", plain(q)]);
+        let found = messages.filter(m => m.headerMessageId === q.headerMessageId);
+        if (q.folderId) {
+          const ids = [].concat(q.folderId);
+          found = found.filter(m => ids.includes(m.folder.id));
+        }
+        lists.set("L" + lists.size, found);
+        const key = "L" + (lists.size - 1);
         return found.length > 1
-          ? { id: "list:" + headerMessageId + ":1", messages: [found[0]] }
+          ? { id: key + ":1", messages: [found[0]] }
           : { id: null, messages: found };
       },
       continueList: async listId => {
-        const [, mid, i] = listId.split(":");
-        const found = messages.filter(m => m.headerMessageId === mid);
+        const [key, i] = listId.split(":");
+        const found = lists.get(key);
         const n = Number(i);
-        return { id: n + 1 < found.length ? `list:${mid}:${n + 1}` : null,
+        return { id: n + 1 < found.length ? `${key}:${n + 1}` : null,
                  messages: [found[n]] };
       },
       get: async id => messages.find(m => m.id === id),
     },
+    folders: {
+      query: async () => folders,
+      onCreated: event(), onDeleted: event(), onRenamed: event(),
+      onMoved: event(), onCopied: event(),
+    },
     accounts: {
-      get: async id => ({ id, name: "Compte " + id }),
-      onCreated: event(), onUpdated: event(),
+      list: async () => [{ id: "acc1", name: "Travail" }, { id: "acc2", name: "Perso" }],
+      onCreated: event(), onUpdated: event(), onDeleted: event(),
     },
     browserAction: {
       setBadgeText: o => calls.push(["badge", o.text]),
@@ -104,32 +117,102 @@ function load({ messages = [], host }) {
   return { browser, calls, store, send, ctx };
 }
 
+const F = (accountId, path) => ({
+  id: `${accountId}:/${path}`, accountId, path,
+  name: path.split("/").pop(), isRoot: false, isVirtual: false, isUnified: false, isTag: false,
+});
+const FOLDERS = [
+  F("acc1", "/INBOX"), F("acc1", "/INBOX/Projets"), F("acc1", "/Archives"),
+  F("acc2", "/INBOX"), F("acc2", "/Archives"), F("acc2", "/Été 2024"),
+  { ...F("acc1", "/Non lus"), isVirtual: true },
+];
+const folder = (accountId, path) => FOLDERS.find(f => f.accountId === accountId && f.path === path);
+
 const msg = (id, mid, extra = {}) => ({
   id, headerMessageId: mid, subject: "S" + id, author: "A <a@x.org>",
   date: new Date(2024, 0, id), read: true, flagged: false, tags: [],
-  folder: { id: "acc1://INBOX", name: "INBOX", path: "/INBOX", accountId: "acc1" },
+  folder: folder("acc1", "/INBOX"),
   ...extra,
 });
 
-test("la recherche conserve l'ordre de notmuch, suit la pagination et signale les absents", async () => {
+test("la recherche affiche les données de notmuch sans interroger Thunderbird", async () => {
   const { send, calls } = load({
-    messages: [msg(1, "m1"), msg(2, "m2"), msg(3, "m2", {
-      folder: { id: "acc1://Archives", name: "Archives", path: "/Archives", accountId: "acc1" } })],
-    host: req => ({ ok: true, result: { ids: ["m2", "absent", "m1"], total: 3,
-                                        offset: req.offset, limit: req.limit } }),
+    host: req => ({ ok: true, result: {
+      total: 2, offset: req.offset, limit: req.limit, commands: ["notmuch search -- x"],
+      messages: [
+        { id: "m2", subject: "S2", from: "B", date: 2, tags: ["inbox"],
+          folders: ["ImapMail/imap.travail.fr/INBOX.sbd/Projets", "ImapMail/imap.travail.fr/Archives"] },
+        { id: "m1", subject: "S1", from: "A", date: 1, tags: [], folders: ["Mail/inconnu/Truc"] },
+      ] } }),
   });
   const res = await send({ type: "search", query: "tag:inbox" });
-  same(res.results.map(r => r.headerMessageId), ["m2", "absent", "m1"]);
-  same(res.results[0].messages.map(m => m.folderPath), ["/INBOX", "/Archives"]);
-  assert.strictEqual(res.results[1].messages.length, 0);
-  assert.strictEqual(res.results[2].messages[0].account, "Compte acc1");
-  assert.strictEqual(typeof res.results[2].messages[0].date, "number");
+  same(res.messages.map(m => m.id), ["m2", "m1"]);
+  same(res.commands, ["notmuch search -- x"]);
+  // « /INBOX/Projets » n'existe que dans le compte Travail ; « /Archives » est ambigu.
+  same(res.messages[0].folderLabels,
+       ["Travail › INBOX/Projets", "ImapMail/imap.travail.fr/Archives"]);
+  same(res.messages[1].folderLabels, ["Mail/inconnu/Truc"]);
+  assert.ok(!calls.some(c => c[0] === "query"), "aucun messages.query pendant la recherche");
   const native = calls.find(c => c[0] === "native");
-  assert.strictEqual(native[1], "thunderbird_notmuch");
-  same(
-    { ...native[2] },
-    { cmd: "search", query: "tag:inbox", offset: 0, limit: 100,
-      sort: "newest-first", count: true });
+  same(native[2], { cmd: "search", query: "tag:inbox", offset: 0, limit: 100,
+                    sort: "newest-first", count: true });
+});
+
+test("ouvrir un résultat ne cherche que dans le dossier déduit du chemin", async () => {
+  const { send, calls } = load({
+    messages: [msg(1, "m1", { folder: folder("acc1", "/INBOX/Projets") })],
+    host: () => ({}),
+  });
+  const r = await send({ type: "open-message", headerMessageId: "m1",
+                         folders: ["ImapMail/imap.travail.fr/INBOX.sbd/Projets"] });
+  assert.strictEqual(r, true);
+  const queries = calls.filter(c => c[0] === "query").map(c => c[1]);
+  same(queries, [{ folderId: ["acc1://INBOX/Projets"], headerMessageId: "m1",
+                   autoPaginationTimeout: 0 }]);
+  same(calls.find(c => c[0] === "open")[1], { messageId: 1, active: true, location: "tab" });
+});
+
+test("le compte est appris : ensuite un seul dossier est parcouru", async () => {
+  const { send, calls } = load({
+    messages: [msg(1, "m1", { folder: folder("acc2", "/INBOX") }),
+               msg(2, "m2", { folder: folder("acc2", "/Archives") })],
+    host: () => ({}),
+  });
+  await send({ type: "open-message", headerMessageId: "m1", folders: ["ImapMail/imap.perso.fr/INBOX"] });
+  await send({ type: "open-message", headerMessageId: "m2", folders: ["ImapMail/imap.perso.fr/Archives"] });
+  const queries = calls.filter(c => c[0] === "query").map(c => c[1].folderId);
+  same(queries, [["acc1://INBOX", "acc2://INBOX"], ["acc2://Archives"]]);
+});
+
+test("aucun parcours de toute la boîte sans demande explicite", async () => {
+  const { send, calls } = load({
+    messages: [msg(9, "m9", { folder: folder("acc2", "/Été 2024") })],
+    host: () => ({}),
+  });
+  // Nom de répertoire différent sur disque : ni le chemin ni le nom ne correspondent.
+  const r = await send({ type: "open-message", headerMessageId: "m9", folders: ["Mail/x/Ete_2024"] });
+  assert.strictEqual(r.notFound, true);
+  for (const [kind, q] of calls.filter(c => c[0] === "query")) {
+    assert.ok(q.folderId, "messages.query sans dossier : " + JSON.stringify(q));
+  }
+  // Sur demande explicite seulement : recherche partout.
+  const r2 = await send({ type: "open-message", headerMessageId: "m9",
+                          folders: ["Mail/x/Ete_2024"], everywhere: true });
+  assert.strictEqual(r2, true);
+  same(calls.filter(c => c[0] === "query").pop()[1], { headerMessageId: "m9" });
+});
+
+test("repli sur les dossiers de même nom, puis mise en cache", async () => {
+  const { send, calls } = load({
+    messages: [msg(4, "m4", { folder: folder("acc1", "/INBOX/Projets") })],
+    host: () => ({}),
+  });
+  // Répertoire parent nommé autrement sur disque : aucun chemin ne correspond.
+  const dirs = ["ImapMail/a/INBOX-old.sbd/Projets"];
+  assert.strictEqual(await send({ type: "open-message", headerMessageId: "m4", folders: dirs }), true);
+  same(calls.filter(c => c[0] === "query").map(c => c[1].folderId), [["acc1://INBOX/Projets"]]);
+  assert.strictEqual(await send({ type: "show-in-folder", headerMessageId: "m4", folders: dirs }), true);
+  assert.strictEqual(calls.filter(c => c[0] === "query").length, 1, "résultat mis en cache");
 });
 
 test("les erreurs de l'hôte remontent avec leur message", async () => {
@@ -167,9 +250,9 @@ test("un échec d'indexation est mémorisé et signalé sur le bouton", async ()
 
 test("« Afficher dans le dossier » sélectionne le message dans l'onglet courrier", async () => {
   const { send, calls } = load({ messages: [msg(5, "m5")], host: () => ({}) });
-  await send({ type: "show-in-folder", messageId: 5 });
+  await send({ type: "show-in-folder", headerMessageId: "m5", folders: ["ImapMail/a/INBOX"] });
   same(calls.find(c => c[0] === "mailTabs.update").slice(1),
-                         [7, { displayedFolder: "acc1://INBOX" }]);
+       [7, { displayedFolder: "acc1://INBOX" }]);
   same(calls.find(c => c[0] === "select").slice(1), [7, [5]]);
 });
 
