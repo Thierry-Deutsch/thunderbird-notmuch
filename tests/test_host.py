@@ -146,6 +146,58 @@ class HostTest(unittest.TestCase):
         r = self.call({"cmd": "search", "query": 'from:"carol@example.org"'})
         self.assertEqual(self.ids(r), ["a3@test"])
 
+    def test_threads_view(self):
+        self.index()
+        r = self.call({"cmd": "threads", "query": "rapport or repas"})
+        self.assertTrue(r["ok"], r)
+        res = r["result"]
+        self.assertEqual(res["total"], 2)
+        self.assertEqual([t["subject"] for t in res["threads"]],
+                         ["Repas", "Rapport trimestriel"])
+        rapport = res["threads"][1]
+        self.assertEqual((rapport["matched"], rapport["total"]), (2, 2))
+        self.assertIn("alice@example.org", rapport["authors"])
+        self.assertIn("--output=summary", res["commands"][0])
+        self.assertIn("count --output=threads", res["commands"][1])
+        # Les messages d'un fil
+        r = self.call({"cmd": "search", "query": f"thread:{rapport['thread']}",
+                       "sort": "oldest-first", "count": False})
+        self.assertEqual(self.ids(r), ["a1@test", "a2@test"])
+
+    def test_tag_messages_and_threads(self):
+        self.index()
+        r = self.call({"cmd": "tag", "ids": ["a1@test"], "add": ["à suivre", "wp1"],
+                       "remove": ["inbox"]})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(sorted(r["result"]["messages"]["a1@test"]),
+                         ["unread", "wp1", "à suivre"])
+        self.assertIn("'+à suivre' +wp1 -inbox -- 'id:\"a1@test\"'", r["result"]["commands"][0])
+
+        r = self.call({"cmd": "threads", "query": "id:a2@test"})
+        tid = r["result"]["threads"][0]["thread"]
+        r = self.call({"cmd": "tag", "threads": [tid], "add": ["fil"]})
+        self.assertTrue(r["ok"], r)
+        self.assertIn("fil", r["result"]["threads"][tid])
+        r = self.call({"cmd": "search", "query": "tag:fil", "count": False})
+        self.assertEqual(sorted(self.ids(r)), ["a1@test", "a2@test"])
+
+        r = self.call({"cmd": "tags"})
+        self.assertEqual(r["result"]["tags"], ["fil", "inbox", "unread", "wp1", "à suivre"])
+
+    def test_tag_validation(self):
+        self.index()
+        bad = [
+            {"cmd": "tag", "ids": ["a1@test"], "add": ["-x"]},
+            {"cmd": "tag", "ids": ["a1@test"], "add": ["  "]},
+            {"cmd": "tag", "ids": ["a1@test"]},
+            {"cmd": "tag", "add": ["x"]},
+            {"cmd": "tag", "threads": ["0001 or *"], "add": ["x"]},
+        ]
+        for reply in self.call(*bad):
+            self.assertFalse(reply["ok"], reply)
+        r = self.call({"cmd": "search", "query": "tag:x", "count": False})
+        self.assertEqual(self.ids(r), [])
+
     def test_query_is_never_an_option(self):
         self.index()
         r = self.call({"cmd": "search", "query": "--output=files"})

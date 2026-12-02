@@ -2,7 +2,7 @@
   "manifest_version": 2,
   "name": "notmuch pour Thunderbird",
   "description": "Indexation et recherche notmuch sur les dossiers Maildir de Thunderbird.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": "Thierry Deutsch",
   "homepage_url": "https://github.com/Thierry-Deutsch/thunderbird-notmuch",
   "browser_specific_settings": {

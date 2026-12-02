@@ -299,17 +299,51 @@ async function resolveOne(msg) {
 /* Recherche                                                           */
 /* ------------------------------------------------------------------ */
 
-async function search(query, offset = 0) {
+const THREAD_ID = /^[0-9a-f]{1,64}$/i;
+
+/* opts : view ("messages" ou "threads"), sort, limit, count. */
+async function search(query, offset = 0, opts = {}) {
   const s = await getSettings();
+  const view = (opts.view || s.view) === "threads" ? "threads" : "messages";
   const res = await callHost({
-    cmd: "search", query, offset, limit: s.pageSize, sort: s.sort,
-    count: offset === 0,
+    cmd: view === "threads" ? "threads" : "search",
+    query, offset,
+    limit: opts.limit || s.pageSize,
+    sort: opts.sort || s.sort,
+    count: opts.count ?? offset === 0,
   });
-  const messages = await Promise.all(res.messages.map(async m => ({
-    ...m, folderLabels: await labelDirs(m.folders || []),
-  })));
-  return { query, total: res.total, offset: res.offset, limit: res.limit,
-           commands: res.commands || [], messages };
+  const out = { view, query, total: res.total, offset: res.offset, limit: res.limit,
+                commands: res.commands || [] };
+  if (view === "threads") {
+    out.threads = res.threads;
+  } else {
+    out.messages = await Promise.all(res.messages.map(async m => ({
+      ...m, folderLabels: await labelDirs(m.folders || []),
+    })));
+  }
+  return out;
+}
+
+/* Tous les messages d'un fil, du plus ancien au plus récent. */
+async function threadMessages(thread) {
+  if (!THREAD_ID.test(String(thread))) throw new Error("Identifiant de fil invalide");
+  return search(`thread:${thread}`, 0,
+                { view: "messages", sort: "oldest-first", limit: 500, count: false });
+}
+
+let allTags = null;
+async function getAllTags() {
+  if (!allTags) {
+    allTags = callHost({ cmd: "tags" }).then(r => r.tags)
+      .catch(e => { allTags = null; throw e; });
+  }
+  return allTags;
+}
+
+async function applyTags({ ids = [], threads = [], add = [], remove = [] }) {
+  const res = await callHost({ cmd: "tag", ids, threads, add, remove });
+  if (add.length) allTags = null;
+  return res;
 }
 
 async function rememberQuery(query) {
@@ -373,7 +407,11 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   switch (msg && msg.type) {
     case "new":          return runNew("manuel");
     case "index-state":  return Promise.resolve(publicState());
-    case "search":       return search(String(msg.query || ""), Number(msg.offset) || 0);
+    case "search":
+      return search(String(msg.query || ""), Number(msg.offset) || 0, { view: msg.view });
+    case "thread-messages": return threadMessages(msg.thread);
+    case "tag":          return applyTags(msg);
+    case "all-tags":     return getAllTags();
     case "remember":     return rememberQuery(String(msg.query || ""));
     case "open-search":  return openSearchPage(msg.query ? String(msg.query) : "");
     case "open-message":

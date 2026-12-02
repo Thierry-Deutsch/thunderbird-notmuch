@@ -8,11 +8,21 @@ pour indexer et chercher dans les dossiers Maildir de Thunderbird :
 - une **page de recherche** acceptant toute la syntaxe notmuch
   (`from:alice and date:1w..`, `thread:{id:"…"}`, `folder:Archives`, …),
   qui affiche les **commandes notmuch envoyées** et les tags de chaque message ;
+- deux présentations : **par message** ou **par fil** (un fil se déplie pour
+  montrer tous ses messages, du plus ancien au plus récent) ;
 - pour chaque résultat : ouverture du message, **affichage dans son dossier**,
   ou recherche de **tout le fil** ;
+- **tags notmuch** : bouton « Tags » sur chaque message ou fil (ajout, retrait
+  par la croix, autocomplétion), et modification groupée des éléments cochés
+  avec la syntaxe `+à-suivre -inbox` ; sur un fil, les tags s'appliquent à tous
+  ses messages ;
 - dans le menu contextuel de la liste des messages : *notmuch : rechercher le fil*
   et *notmuch : messages de cet expéditeur* ;
 - raccourci **Alt+Maj+N** pour ouvrir la page de recherche.
+
+Les tags notmuch sont indépendants des étiquettes et de l'état « lu » de
+Thunderbird (`synchronize_flags=false`) : `unread` signifie seulement que
+le message n'a pas été retagué depuis son indexation.
 
 La recherche intégrée de Thunderbird n'est pas remplacée : les API des
 extensions ne le permettent pas. On peut en revanche désactiver

@@ -9,6 +9,7 @@ const DEFAULT_SETTINGS = {
   periodicMinutes: 0,     // « notmuch new » périodique (0 = désactivé)
   pageSize: 100,          // résultats par page
   sort: "newest-first",   // ou "oldest-first"
+  view: "messages",       // ou "threads" (un résultat par fil)
   openLocation: "tab",    // "tab", "window" ou "default"
   history: [],            // dernières requêtes
 };
@@ -41,6 +42,17 @@ function threadQuery(headerMessageId) {
   return `thread:{id:${quoteTerm(headerMessageId)}}`;
 }
 
+/* « +a -b c » -> { add: ["a", "c"], remove: ["b"] } */
+function parseTagEdit(text) {
+  const add = [], remove = [];
+  for (const word of String(text || "").split(/[\s,]+/)) {
+    if (!word) continue;
+    if (word.startsWith("-")) { if (word.length > 1) remove.push(word.slice(1)); }
+    else add.push(word.replace(/^\++/, ""));
+  }
+  return { add: add.filter(Boolean), remove };
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { DEFAULT_SETTINGS, extractEmail, quoteTerm, threadQuery };
+  module.exports = { DEFAULT_SETTINGS, extractEmail, quoteTerm, threadQuery, parseTagEdit };
 }

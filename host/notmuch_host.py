@@ -9,6 +9,9 @@ la même façon sur la sortie standard, puis se termine.
 Commandes prises en charge (champ « cmd ») :
 
   ping    -> version de notmuch et chemin de la base
+  threads -> vue par fil (« notmuch search --output=summary »)
+  tag     -> « notmuch tag » sur des messages (ids) ou des fils (threads)
+  tags    -> liste de tous les tags
   new     -> lance « notmuch new »
   search  -> « notmuch search --output=messages » puis « notmuch show » :
              renvoie en-têtes, tags et dossiers des messages, et les
@@ -28,6 +31,7 @@ l'interprète comme le protocole. Les journaux vont sur stderr.
 """
 
 import json
+import re
 import os
 import shlex
 import shutil
@@ -260,9 +264,8 @@ def cmd_search(cfg, req):
     database = os.path.realpath(os.path.expanduser(db.strip())) if rc == 0 and db.strip() else None
     details = {}
     if ids:
-        id_query = " or ".join("id:" + '"' + i.replace('"', '""') + '"' for i in ids)
         args = ["show", "--format=json", "--body=false", "--entire-thread=false",
-                "--exclude=false", "--", id_query]
+                "--exclude=false", "--", id_query(ids)]
         rc, out, err = run(cfg, args, SEARCH_TIMEOUT)
         if rc != 0:
             raise HostError(err.strip() or f"notmuch show : code {rc}")
@@ -291,7 +294,124 @@ def cmd_search(cfg, req):
             "limit": limit, "commands": commands}
 
 
-COMMANDS = {"ping": cmd_ping, "new": cmd_new, "search": cmd_search}
+def id_query(ids):
+    return " or ".join("id:" + '"' + str(i).replace('"', '""') + '"' for i in ids)
+
+
+THREAD_RE = re.compile(r"^[0-9a-fA-F]{1,64}$")
+
+
+def cmd_threads(cfg, req):
+    """Vue par fil : « notmuch search --output=summary »."""
+    query = str(req.get("query") or "").strip()
+    if not query:
+        raise HostError("Requête vide")
+    limit = _int(req.get("limit"), 100, 1, MAX_LIMIT)
+    offset = _int(req.get("offset"), 0, 0, 10**9)
+    sort = req.get("sort") if req.get("sort") in SORTS else "newest-first"
+    commands = []
+
+    args = ["search", "--format=json", "--output=summary", f"--sort={sort}",
+            f"--limit={limit}", f"--offset={offset}", "--", query]
+    commands.append(shell_line(cfg, args))
+    rc, out, err = run(cfg, args, SEARCH_TIMEOUT)
+    if rc != 0:
+        raise HostError(err.strip() or f"notmuch search : code {rc}")
+    try:
+        summary = json.loads(out or "[]")
+    except ValueError:
+        raise HostError("Sortie JSON de notmuch illisible")
+
+    total = None
+    if req.get("count", True):
+        args = ["count", "--output=threads", "--", query]
+        commands.append(shell_line(cfg, args))
+        rc, out, err = run(cfg, args, SEARCH_TIMEOUT)
+        if rc == 0:
+            try:
+                total = int(out.strip())
+            except ValueError:
+                total = None
+
+    threads = [{
+        "thread": t.get("thread"),
+        "subject": clip(t.get("subject")),
+        "authors": clip(t.get("authors")),
+        "date": (t["timestamp"] * 1000) if isinstance(t.get("timestamp"), int) else None,
+        "matched": t.get("matched"),
+        "total": t.get("total"),
+        "tags": t.get("tags") or [],
+    } for t in summary]
+    return {"threads": threads, "total": total, "offset": offset,
+            "limit": limit, "commands": commands}
+
+
+def check_tag(tag):
+    tag = str(tag)
+    if not tag.strip() or tag.startswith("-") or len(tag) > 200 \
+            or any(ord(c) < 32 for c in tag):
+        raise HostError(f"Tag invalide : {tag!r}")
+    return tag
+
+
+def cmd_tag(cfg, req):
+    """Ajoute et retire des tags sur des messages (ids) ou des fils (threads).
+
+    Renvoie les tags à jour de chaque message et de chaque fil concernés.
+    """
+    add = [check_tag(t) for t in (req.get("add") or [])]
+    remove = [check_tag(t) for t in (req.get("remove") or [])]
+    if not add and not remove:
+        raise HostError("Aucun tag à ajouter ni à retirer")
+    ids = [str(i) for i in (req.get("ids") or []) if str(i)]
+    threads = [str(t) for t in (req.get("threads") or [])]
+    for t in threads:
+        if not THREAD_RE.match(t):
+            raise HostError(f"Identifiant de fil invalide : {t!r}")
+    parts = []
+    if ids:
+        parts.append(id_query(ids))
+    parts += [f"thread:{t}" for t in threads]
+    if not parts:
+        raise HostError("Aucun message sélectionné")
+    target = " or ".join(parts)
+
+    args = ["tag"] + [f"+{t}" for t in add] + [f"-{t}" for t in remove] + ["--", target]
+    rc, out, err = run(cfg, args, SEARCH_TIMEOUT)
+    if rc != 0:
+        raise HostError(err.strip() or f"notmuch tag : code {rc}")
+    commands = [shell_line(cfg, args)]
+
+    # Tags à jour
+    message_tags = {}
+    if ids:
+        rc, out, err = run(cfg, ["show", "--format=json", "--body=false",
+                                 "--entire-thread=false", "--exclude=false",
+                                 "--", id_query(ids)], SEARCH_TIMEOUT)
+        if rc == 0:
+            found = {}
+            walk_show(json.loads(out or "[]"), found)
+            message_tags = {i: (found.get(i) or {}).get("tags") or [] for i in ids}
+    thread_tags = {}
+    for t in threads:
+        rc, out, err = run(cfg, ["search", "--format=json", "--output=tags",
+                                 "--exclude=false", "--", f"thread:{t}"], SEARCH_TIMEOUT)
+        if rc == 0:
+            thread_tags[t] = json.loads(out or "[]")
+    return {"messages": message_tags, "threads": thread_tags, "commands": commands}
+
+
+def cmd_tags(cfg, _req):
+    """Tous les tags de la base (pour l'autocomplétion)."""
+    rc, out, err = run(cfg, ["search", "--format=json", "--output=tags",
+                             "--exclude=false", "--", "*"], SEARCH_TIMEOUT)
+    if rc != 0:
+        raise HostError(err.strip() or f"notmuch search : code {rc}")
+    return {"tags": json.loads(out or "[]")}
+
+
+COMMANDS = {"ping": cmd_ping, "new": cmd_new, "search": cmd_search,
+            "threads": cmd_threads, "tag": cmd_tag, "tags": cmd_tags}
 
 
 def handle(req):

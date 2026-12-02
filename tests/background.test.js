@@ -282,3 +282,55 @@ test("les messages venant d'ailleurs sont ignorés", () => {
   const [{ fn }] = browser.runtime.onMessage.listeners;
   assert.strictEqual(fn({ type: "new" }, { id: "autre@ext" }), undefined);
 });
+
+test("vue par fil : la commande threads est utilisée et le réglage respecté", async () => {
+  const { send, calls, store } = load({
+    host: req => ({ ok: true, result: req.cmd === "threads"
+      ? { total: 1, offset: 0, limit: 100, commands: ["c"],
+          threads: [{ thread: "00a1", subject: "S", authors: "A, B", date: 1, matched: 1, total: 3, tags: [] }] }
+      : { total: 0, offset: 0, limit: 100, commands: [], messages: [] } }),
+  });
+  store.view = "threads";
+  const res = await send({ type: "search", query: "x" });
+  assert.strictEqual(res.view, "threads");
+  same(res.threads.map(t => t.thread), ["00a1"]);
+  assert.strictEqual(calls.find(c => c[0] === "native")[2].cmd, "threads");
+  // Le choix fait dans la page l'emporte sur le réglage enregistré.
+  const res2 = await send({ type: "search", query: "x", view: "messages" });
+  assert.strictEqual(res2.view, "messages");
+});
+
+test("messages d'un fil : requête thread:, ordre chronologique, identifiant vérifié", async () => {
+  const { send, calls } = load({
+    host: req => ({ ok: true, result: { total: null, offset: 0, limit: 500, commands: [], messages: [] } }),
+  });
+  await send({ type: "thread-messages", thread: "000000000000002f" });
+  same(calls.find(c => c[0] === "native")[2],
+       { cmd: "search", query: "thread:000000000000002f", offset: 0, limit: 500,
+         sort: "oldest-first", count: false });
+  await assert.rejects(send({ type: "thread-messages", thread: "1 or *" }), /invalide/);
+});
+
+test("tags : transmis à l'hôte, liste des tags rechargée après un ajout", async () => {
+  let tagsCalls = 0;
+  const { send, calls } = load({
+    host: req => {
+      if (req.cmd === "tags") { tagsCalls++; return { ok: true, result: { tags: ["a"] } }; }
+      return { ok: true, result: { messages: { m1: ["x"] }, threads: {}, commands: ["notmuch tag +x"] } };
+    },
+  });
+  same(await send({ type: "all-tags" }), ["a"]);
+  await send({ type: "all-tags" });
+  assert.strictEqual(tagsCalls, 1, "liste mise en cache");
+  const res = await send({ type: "tag", ids: ["m1"], threads: [], add: ["x"], remove: [] });
+  same(res.messages, { m1: ["x"] });
+  same(calls.filter(c => c[0] === "native").pop()[2],
+       { cmd: "tag", ids: ["m1"], threads: [], add: ["x"], remove: [] });
+  await send({ type: "all-tags" });
+  assert.strictEqual(tagsCalls, 2, "liste rechargée après ajout");
+});
+
+test("saisie des tags : +a -b c", () => {
+  const { ctx } = load({ host: () => ({}) });
+  same(ctx.parseTagEdit("+a -b c, d ++e -"), { add: ["a", "c", "d", "e"], remove: ["b"] });
+});

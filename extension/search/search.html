@@ -13,6 +13,10 @@
       <input id="query" type="search" list="history" autocomplete="off"
              placeholder="Requête notmuch — ex. from:alice and subject:rapport date:2024.." autofocus>
       <datalist id="history"></datalist>
+      <select id="view" title="Présentation des résultats">
+        <option value="messages">Par message</option>
+        <option value="threads">Par fil</option>
+      </select>
       <select id="sort" title="Ordre">
         <option value="newest-first">Plus récents d'abord</option>
         <option value="oldest-first">Plus anciens d'abord</option>
@@ -29,6 +33,13 @@
     </div>
     <pre id="details" hidden></pre>
     <pre id="commands" title="Commandes envoyées à notmuch" hidden></pre>
+    <form id="bulk" hidden>
+      <strong id="bulk-count"></strong>
+      <input id="bulk-tags" list="all-tags" autocomplete="off"
+             placeholder="+à-suivre -inbox" title="+tag pour ajouter, -tag pour retirer">
+      <button type="submit">Appliquer les tags</button>
+      <button type="button" id="bulk-clear">Tout désélectionner</button>
+    </form>
   </header>
 
   <main>
@@ -36,16 +47,18 @@
     <table id="results" hidden>
       <thead>
         <tr>
+          <th class="c-check"><input type="checkbox" id="check-all" title="Tout sélectionner"></th>
           <th class="c-subject">Sujet</th>
-          <th class="c-author">Expéditeur</th>
+          <th class="c-author" id="h-author">Expéditeur</th>
           <th class="c-date">Date</th>
-          <th class="c-folder">Dossier</th>
+          <th class="c-folder" id="h-folder">Dossier</th>
           <th class="c-actions"></th>
         </tr>
       </thead>
       <tbody></tbody>
     </table>
-    <p id="empty" class="muted" hidden>Aucun message ne correspond.</p>
+    <datalist id="all-tags"></datalist>
+    <p id="empty" class="muted" hidden>Aucun résultat.</p>
     <div id="more-wrap" hidden><button id="more" type="button">Résultats suivants</button></div>
   </main>
 
